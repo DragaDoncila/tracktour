@@ -52,21 +52,21 @@ def solver_with_solution(make_napari_viewer, two_cell_segmentation):
 def test_send_button_disabled_until_solved(make_napari_viewer):
     solver = TrackingSolver(make_napari_viewer())
 
-    assert not solver._send_to_track_edit_button.enabled
+    assert not solver._send_to_annotator_button.enabled
 
 
 def test_send_button_enabled_after_solve(solver_with_solution):
     _, solver = solver_with_solution
 
-    assert solver._send_to_track_edit_button.enabled
+    assert solver._send_to_annotator_button.enabled
 
 
-def test_send_to_track_edit_loads_tracks(
+def test_send_to_annotator_loads_tracks(
     solver_with_solution, two_cell_segmentation
 ):
     viewer, solver = solver_with_solution
 
-    solver._send_to_track_edit()
+    solver._send_to_annotator()
 
     tracks = TracksViewer.get_instance(viewer).tracks
     assert tracks is not None
@@ -86,30 +86,30 @@ def test_send_to_track_edit_loads_tracks(
         assert tracks.get_node_attr(node, ORIG_LABEL_ATTR) in (1, 2)
 
 
-def test_send_to_track_edit_opens_editing_widgets(solver_with_solution, qtbot):
+def test_send_to_annotator_opens_editing_widgets(solver_with_solution, qtbot):
     viewer, solver = solver_with_solution
 
-    solver._send_to_track_edit()
+    solver._send_to_annotator()
 
     expected = {"Lineage View", "Editing && Selection", "Tracks List"}
     qtbot.waitUntil(lambda: expected <= set(viewer.window.dock_widgets))
 
 
-def test_send_to_track_edit_with_proxied_viewer(solver_with_solution):
+def test_send_to_annotator_with_proxied_viewer(solver_with_solution):
     """When launched from the plugin menu, the solver only gets a viewer proxy."""
     viewer, solver = solver_with_solution
     solver._viewer = PublicOnlyProxy(viewer)
 
-    solver._send_to_track_edit()
+    solver._send_to_annotator()
 
     assert "Lineage View" in viewer.window.dock_widgets
     assert TracksViewer.get_instance(viewer).tracks is not None
 
 
-def test_send_to_track_edit_carries_edge_features(solver_with_solution):
+def test_send_to_annotator_carries_edge_features(solver_with_solution):
     viewer, solver = solver_with_solution
 
-    solver._send_to_track_edit()
+    solver._send_to_annotator()
 
     attrs = TracksViewer.get_instance(viewer).tracks.graph_solution.edge_attrs()
     assert "distance" in attrs.columns
@@ -119,7 +119,7 @@ def test_send_without_solution_does_nothing(make_napari_viewer):
     viewer = make_napari_viewer()
     solver = TrackingSolver(viewer)
 
-    solver._send_to_track_edit()
+    solver._send_to_annotator()
 
     # nothing solved, so no TracksViewer was even created
     assert not hasattr(TracksViewer, "_instance")

@@ -11,10 +11,64 @@ cares about two things:
 
 from typing import TYPE_CHECKING
 
+import networkx as nx
+
 if TYPE_CHECKING:
     from funtracks.data_model import Tracks
 
 Edge = tuple[int, int]
+
+# Numeric edge attributes that are structural or intermediate, never offered as
+# bandit features.
+_NON_FEATURE_EDGE_COLS = frozenset(
+    {
+        "edge_id",
+        "source_id",
+        "target_id",
+        "solution",
+        "flow",
+        "capacity",
+        "cost",
+        "index",
+        "model_lb",
+        "model_ub",
+        "bandit_rank",
+        "bandit_arm",
+        "sa_obj_low",
+        "sa_obj_up",
+        "softmax_entropy",
+        "parental_softmax",
+    }
+)
+
+
+def edge_feature_columns(tracks: "Tracks") -> list[str]:
+    """Numeric edge attributes of the solution that can be bandit features."""
+    schema = tracks.graph_solution.edge_attrs().schema
+    return [
+        name
+        for name, dtype in schema.items()
+        if dtype.is_numeric() and name not in _NON_FEATURE_EDGE_COLS
+    ]
+
+
+def snapshot_solution(tracks: "Tracks") -> nx.DiGraph:
+    """Copy the current solution into a networkx graph.
+
+    Nodes are funtracks node ids and edges carry the bandit features of
+    :func:`edge_feature_columns`. Edits made afterwards do not change it, so it
+    is the "original" solution that the annotator samples edges from.
+    """
+    graph = tracks.graph_solution
+    features = edge_feature_columns(tracks)
+    snapshot = nx.DiGraph()
+    snapshot.add_nodes_from(int(node) for node in graph.node_ids())
+    attrs = graph.edge_attrs().select(["source_id", "target_id", *features])
+    for row in attrs.iter_rows(named=True):
+        source = int(row.pop("source_id"))
+        target = int(row.pop("target_id"))
+        snapshot.add_edge(source, target, **row)
+    return snapshot
 
 
 class EditLog:

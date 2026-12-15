@@ -116,3 +116,22 @@ def test_close_stops_recording(tracks):
     UserDeleteEdge(tracks, (1, 4))
 
     assert not log.touched_edges
+
+
+def test_edge_feature_columns_are_numeric_features_only(tracks):
+    from tracktour._napari.track_annotator.edit_tracker import edge_feature_columns
+
+    # flow and cost are structural, solution is a flag
+    assert edge_feature_columns(tracks) == ["distance"]
+
+
+def test_snapshot_is_not_changed_by_later_edits(tracks):
+    from tracktour._napari.track_annotator.edit_tracker import snapshot_solution
+
+    snapshot = snapshot_solution(tracks)
+    UserDeleteEdge(tracks, (1, 4))
+
+    assert set(snapshot.edges) == {(1, 4), (4, 7), (2, 5), (5, 8), (3, 6), (6, 9)}
+    assert snapshot.edges[1, 4]["distance"] == pytest.approx(1.0)
+    assert set(snapshot.nodes) == set(range(1, 10))
+    assert all(type(n) is int for n in snapshot.nodes)

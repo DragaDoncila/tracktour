@@ -54,9 +54,9 @@ class TrackingSolver(Container):
         self._solve_button = PushButton(text="Solve")
         self._solve_button.clicked.connect(self._solve_graph)
 
-        self._send_to_track_edit_button = PushButton(text="Send to Track Edit")
-        self._send_to_track_edit_button.clicked.connect(self._send_to_track_edit)
-        self._send_to_track_edit_button.enabled = False
+        self._send_to_annotator_button = PushButton(text="Annotate in Track Edit")
+        self._send_to_annotator_button.clicked.connect(self._send_to_annotator)
+        self._send_to_annotator_button.enabled = False
 
         self._export_solution_button = PushButton(text="Export Solution to GEFF")
         self._export_solution_button.clicked.connect(self._export_solution_geff)
@@ -76,7 +76,7 @@ class TrackingSolver(Container):
                 self._cost_combo,
                 self._allow_merges_checkbox,
                 self._solve_button,
-                self._send_to_track_edit_button,
+                self._send_to_annotator_button,
                 self._export_solution_button,
                 self._export_candidate_button,
             ]
@@ -116,12 +116,12 @@ class TrackingSolver(Container):
             warnings.warn(f"Unsupported layer type: {type(input_layer)}")
             return
 
-        self._send_to_track_edit_button.enabled = True
+        self._send_to_annotator_button.enabled = True
         self._export_solution_button.enabled = True
         self._export_candidate_button.enabled = True
 
-    def _send_to_track_edit(self):
-        """Open the last solution in napari-track-edit for editing."""
+    def _send_to_annotator(self):
+        """Open the last solution in napari-track-edit, ready to be annotated."""
         if self._tracked is None:
             return
         try:
@@ -137,10 +137,11 @@ class TrackingSolver(Container):
             segmentation=self._segmentation, scale=self._scale
         )
         # dock the lineage view and editing widgets, so there is something to
-        # edit the tracks with
+        # edit the tracks with, and the annotator that samples edges to review
         self._viewer.window.add_plugin_dock_widget(
             "napari-track-edit", "Open editing widgets"
         )
+        self._viewer.window.add_plugin_dock_widget("tracktour", "Track Edit Annotator")
         TracksViewer.get_instance(self._viewer).tracks_list.add_tracks(
             tracks, "tracktour solution"
         )
