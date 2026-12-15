@@ -461,3 +461,199 @@ def test_trajectory_different_seeds_may_differ_on_division():
     s1 = TrajectoryEdgeSampler(_division_graph(), seed=42)
     # Both orderings are valid; we just check they cover the same edges
     assert set(tuple(e) for e in s0._edges) == set(tuple(e) for e in s1._edges)
+
+
+# ---------------------------------------------------------------------------
+# Skipping edges (all samplers)
+# ---------------------------------------------------------------------------
+
+
+def _chain_graph(n=5):
+    g = nx.DiGraph()
+    g.add_edges_from([(i, i + 1) for i in range(n)])
+    for u, v in g.edges:
+        g.edges[u, v]["score"] = float(u)
+    return g
+
+
+@pytest.fixture(params=["random", "trajectory", "ducb"])
+def sampler(request):
+    """Each sampler type over the same 5 edge chain."""
+    g = _chain_graph()
+    if request.param == "random":
+        return RandomEdgeSampler(g, seed=0)
+    if request.param == "trajectory":
+        return TrajectoryEdgeSampler(g, seed=0)
+    return DUCBEdgeSampler(g, {"score": True})
+
+
+def _order(sampler):
+    """Edges in sampling order, found without skipping anything."""
+    edges = [sampler.current()]
+    while (edge := sampler.next()) is not None:
+        edges.append(edge)
+    while sampler.previous() is not None:
+        pass
+    return edges
+
+
+def test_skipped_edge_is_passed_over_going_forward(sampler):
+    order = _order(sampler)
+    sampler.next()
+    sampler.skip_current()
+    sampler.previous()
+
+    assert sampler.current() == order[0]
+    assert sampler.next() == order[2]
+
+
+def test_skipped_edge_is_passed_over_going_back(sampler):
+    order = _order(sampler)
+    sampler.next()
+    sampler.skip_current()
+    sampler.next()
+
+    assert sampler.current() == order[2]
+    assert sampler.previous() == order[0]
+
+
+def test_skipped_edges_keep_their_position(sampler):
+    order = _order(sampler)
+    sampler.next()
+    sampler.skip_current()
+    sampler.next()
+
+    assert sampler.current_index() == 2
+    assert sampler.total_count() == len(order)
+    assert sampler.is_skipped(1)
+    assert not sampler.is_skipped(0)
+
+
+def test_at_start_ignores_skipped_edges_before_it(sampler):
+    sampler.skip_current()
+    sampler.next()
+
+    assert sampler.current_index() == 1
+    assert sampler.at_start()
+    assert sampler.previous() is None
+    assert sampler.current_index() == 1
+
+
+def test_next_stays_put_if_every_remaining_edge_is_skipped(sampler):
+    n = sampler.total_count()
+    for _ in range(n - 1):
+        sampler.next()
+    sampler.previous()  # second to last
+    sampler.next()  # last
+    sampler.previous()
+    last = sampler.current_index()
+    assert last == n - 2
+    # skip the last edge, then try to leave the second to last
+    sampler.next()
+    sampler.skip_current()
+    sampler.previous()
+
+    assert sampler.next() is None
+    assert sampler.current_index() == n - 2
+
+
+def test_skip_while_returns_first_edge_not_skipped(sampler):
+    order = _order(sampler)
+    should_skip = {order[0], order[1], order[3]}
+
+    edge = sampler.skip_while(lambda e: e in should_skip)
+
+    assert edge == order[2]
+    assert sampler.current() == order[2]
+    assert sampler.is_skipped(0) and sampler.is_skipped(1)
+    assert not sampler.is_skipped(2)
+
+
+def test_skip_while_does_nothing_when_nothing_is_skipped(sampler):
+    first = sampler.current()
+
+    assert sampler.skip_while(lambda e: False) == first
+    assert sampler.current_index() == 0
+    assert not sampler.is_skipped(0)
+
+
+def test_skip_while_returns_none_when_everything_is_skipped(sampler):
+    n = sampler.total_count()
+
+    assert sampler.skip_while(lambda e: True) is None
+    assert all(sampler.is_skipped(i) for i in range(n))
+    # stays on the last edge
+    assert sampler.current_index() == n - 1
+
+
+def test_skip_while_is_usable_after_next(sampler):
+    """The widget's loop: advance, then skip the edges that were edited."""
+    order = _order(sampler)
+    edited = {order[1], order[2]}
+
+    sampler.next()
+    edge = sampler.skip_while(lambda e: e in edited)
+
+    assert edge == order[3]
+
+
+# DUCB: the skipped edge's reward feeds the bandit
+
+def test_ducb_skip_rewards_the_arm(simple_graph):
+    sampler = DUCBEdgeSampler(simple_graph, {"score": True})
+
+    sampler.skip_current()
+
+    assert sampler._history[0][2] == 1.0
+    assert sampler.discounted_arm_rewards["score"] == pytest.approx(1.0)
+
+
+def test_ducb_skip_uses_the_given_reward(simple_graph):
+    sampler = DUCBEdgeSampler(simple_graph, {"score": True})
+
+    sampler.skip_current(reward=0.0)
+
+    assert sampler._history[0][2] == 0.0
+    assert sampler.discounted_arm_rewards["score"] == pytest.approx(0.0)
+
+
+def test_ducb_skipped_edges_stay_visited(simple_graph):
+    sampler = DUCBEdgeSampler(simple_graph, {"score": True})
+    first = sampler.current()
+
+    sampler.skip_current()
+    seen = [first]
+    while (edge := sampler.next()) is not None:
+        seen.append(edge)
+
+    # every edge is sampled once, the skipped one is not sampled again
+    assert sorted(seen) == sorted(simple_graph.edges)
+
+
+def test_ducb_skip_at_frontier_matches_a_recompute(two_arm_graph):
+    sampler = DUCBEdgeSampler(two_arm_graph, {"score": True, "rank": True})
+    first = sampler.current()
+    assert sampler.skip_while(lambda e: e == first) != first
+    sampler.provide_reward(0.0)
+    played = dict(sampler.discounted_arm_played)
+    rewards = dict(sampler.discounted_arm_rewards)
+
+    sampler._recompute_bandit_state()
+
+    for arm in played:
+        assert sampler.discounted_arm_played[arm] == pytest.approx(played[arm])
+        assert sampler.discounted_arm_rewards[arm] == pytest.approx(rewards[arm])
+
+
+def test_ducb_replay_skips_edges_skipped_earlier(simple_graph):
+    sampler = DUCBEdgeSampler(simple_graph, {"score": True})
+    order = _order(sampler)
+    sampler.next()
+    sampler.skip_current()
+    sampler.next()
+    sampler.next()
+    sampler.previous()
+    sampler.previous()
+
+    assert sampler.current() == order[0]
+    assert sampler.next() == order[2]

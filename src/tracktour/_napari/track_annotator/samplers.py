@@ -3,13 +3,26 @@
 import math
 import random
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import Optional
 
 import networkx as nx
 
 
 class EdgeSampler(ABC):
-    """Abstract base class for edge sampling strategies."""
+    """Abstract base class for edge sampling strategies.
+
+    Positions are indices into the order in which edges were sampled. An edge
+    can be *skipped* (see :meth:`skip_current`): it keeps its position, so
+    ``current_index`` and ``total_count`` still count it, but navigation with
+    :meth:`next` and :meth:`previous` passes over it.
+
+    Subclasses implement the raw movement (``_advance``, ``_retreat``,
+    ``_set_index``); skipping is handled here.
+    """
+
+    def __init__(self) -> None:
+        self._skipped: set[int] = set()
 
     @abstractmethod
     def current(self) -> tuple[int, int]:
@@ -17,18 +30,24 @@ class EdgeSampler(ABC):
         pass
 
     @abstractmethod
-    def next(self) -> Optional[tuple[int, int]]:
-        """Move to and return the next edge, or None if at end."""
+    def _advance(self) -> Optional[tuple[int, int]]:
+        """Move one position forward and return that edge.
+
+        Returns None, without moving, if there is no further position.
+        """
         pass
 
     @abstractmethod
-    def previous(self) -> Optional[tuple[int, int]]:
-        """Move to and return the previous edge, or None if at start."""
+    def _retreat(self) -> Optional[tuple[int, int]]:
+        """Move one position back and return that edge.
+
+        Returns None, without moving, if already at the first position.
+        """
         pass
 
     @abstractmethod
-    def at_start(self) -> bool:
-        """Return True if at the first edge."""
+    def _set_index(self, index: int) -> None:
+        """Move to a position that has already been reached."""
         pass
 
     @abstractmethod
@@ -46,38 +65,107 @@ class EdgeSampler(ABC):
         """Return the current position index."""
         pass
 
+    def next(self) -> Optional[tuple[int, int]]:
+        """Move to and return the next edge that is not skipped.
+
+        Returns None, and stays where it is, if there is no such edge.
+        """
+        start = self.current_index()
+        while self._advance() is not None:
+            if self.current_index() not in self._skipped:
+                return self.current()
+        self._set_index(start)
+        return None
+
+    def previous(self) -> Optional[tuple[int, int]]:
+        """Move to and return the previous edge that is not skipped.
+
+        Returns None, and stays where it is, if there is no such edge.
+        """
+        start = self.current_index()
+        while self._retreat() is not None:
+            if self.current_index() not in self._skipped:
+                return self.current()
+        self._set_index(start)
+        return None
+
+    def at_start(self) -> bool:
+        """Return True if there is no earlier edge that is not skipped."""
+        return all(i in self._skipped for i in range(self.current_index()))
+
+    def is_skipped(self, index: int) -> bool:
+        """Return True if the edge at position ``index`` was skipped."""
+        return index in self._skipped
+
+    def skip_current(self, reward: float = 1.0) -> None:
+        """Skip the current edge without it being shown for annotation.
+
+        The edge stays in the sampling order and receives ``reward``, which
+        adaptive samplers learn from just as if it had been annotated. The
+        caller is expected to move on with :meth:`next`.
+
+        Parameters
+        ----------
+        reward : float
+            Reward for the skipped edge. Defaults to 1.0 (an error), as skipped
+            edges are ones the user has already edited.
+        """
+        self._skipped.add(self.current_index())
+        self.provide_reward(reward)
+
+    def skip_while(
+        self, should_skip: Callable[[tuple[int, int]], bool]
+    ) -> Optional[tuple[int, int]]:
+        """Skip the current edge, and the ones after it, while ``should_skip``.
+
+        Parameters
+        ----------
+        should_skip : Callable[[tuple[int, int]], bool]
+            Called with an edge, returns True if it must be skipped.
+
+        Returns
+        -------
+        Optional[tuple[int, int]]
+            The first edge that should not be skipped, now the current edge, or
+            None if the sampler ran out of edges. In that case the current edge
+            is the last one, which was skipped.
+        """
+        while should_skip(self.current()):
+            self.skip_current()
+            if self.next() is None:
+                return None
+        return self.current()
+
     def provide_reward(self, reward: float) -> None:
         """Provide feedback after annotation. Override for adaptive samplers."""
         pass
 
 
-class RandomEdgeSampler(EdgeSampler):
-    """Samples edges in random order with optional seeded shuffle."""
+class _ListEdgeSampler(EdgeSampler):
+    """An edge sampler that walks a fixed list of edges in order."""
 
-    def __init__(self, nxg: nx.DiGraph, seed: Optional[int] = None):
-        self._edges: list[tuple[int, int]] = list(nxg.edges())
-        if seed is not None:
-            random.seed(seed)
-        random.shuffle(self._edges)
+    def __init__(self, edges: list[tuple[int, int]]):
+        super().__init__()
+        self._edges = edges
         self._idx = 0
 
     def current(self) -> tuple[int, int]:
         return self._edges[self._idx]
 
-    def next(self) -> Optional[tuple[int, int]]:
+    def _advance(self) -> Optional[tuple[int, int]]:
         if self._idx < len(self._edges) - 1:
             self._idx += 1
             return self.current()
         return None
 
-    def previous(self) -> Optional[tuple[int, int]]:
+    def _retreat(self) -> Optional[tuple[int, int]]:
         if self._idx > 0:
             self._idx -= 1
             return self.current()
         return None
 
-    def at_start(self) -> bool:
-        return self._idx == 0
+    def _set_index(self, index: int) -> None:
+        self._idx = index
 
     def at_end(self) -> bool:
         return self._idx >= len(self._edges) - 1
@@ -89,7 +177,18 @@ class RandomEdgeSampler(EdgeSampler):
         return self._idx
 
 
-class TrajectoryEdgeSampler(EdgeSampler):
+class RandomEdgeSampler(_ListEdgeSampler):
+    """Samples edges in random order with optional seeded shuffle."""
+
+    def __init__(self, nxg: nx.DiGraph, seed: Optional[int] = None):
+        edges: list[tuple[int, int]] = list(nxg.edges())
+        if seed is not None:
+            random.seed(seed)
+        random.shuffle(edges)
+        super().__init__(edges)
+
+
+class TrajectoryEdgeSampler(_ListEdgeSampler):
     """Samples edges in trajectory order via depth-first traversal of the solution graph.
 
     Starts from randomly ordered root nodes (in-degree 0). Follows each
@@ -110,8 +209,7 @@ class TrajectoryEdgeSampler(EdgeSampler):
 
     def __init__(self, nxg: nx.DiGraph, seed: Optional[int] = None):
         rng = random.Random(seed)
-        self._edges = self._build_order(nxg, rng)
-        self._idx = 0
+        super().__init__(self._build_order(nxg, rng))
 
     @staticmethod
     def _build_order(nxg: nx.DiGraph, rng: random.Random) -> list[tuple[int, int]]:
@@ -142,33 +240,6 @@ class TrajectoryEdgeSampler(EdgeSampler):
                 current = children[0]
 
         return order
-
-    def current(self) -> tuple[int, int]:
-        return self._edges[self._idx]
-
-    def next(self) -> Optional[tuple[int, int]]:
-        if self._idx < len(self._edges) - 1:
-            self._idx += 1
-            return self.current()
-        return None
-
-    def previous(self) -> Optional[tuple[int, int]]:
-        if self._idx > 0:
-            self._idx -= 1
-            return self.current()
-        return None
-
-    def at_start(self) -> bool:
-        return self._idx == 0
-
-    def at_end(self) -> bool:
-        return self._idx >= len(self._edges) - 1
-
-    def total_count(self) -> int:
-        return len(self._edges)
-
-    def current_index(self) -> int:
-        return self._idx
 
 
 class DUCBEdgeSampler(EdgeSampler):
@@ -208,6 +279,7 @@ class DUCBEdgeSampler(EdgeSampler):
         nxg: nx.DiGraph,
         bandit_arms: dict[str, bool],
     ):
+        super().__init__()
         if not bandit_arms:
             raise ValueError("bandit_arms must contain at least one arm.")
 
@@ -352,7 +424,7 @@ class DUCBEdgeSampler(EdgeSampler):
     def current(self) -> tuple[int, int]:
         return self._history[self._hist_pos][0]
 
-    def next(self) -> Optional[tuple[int, int]]:
+    def _advance(self) -> Optional[tuple[int, int]]:
         if self._hist_pos < len(self._history) - 1:
             # Replay: advance through already-computed history
             self._hist_pos += 1
@@ -363,14 +435,14 @@ class DUCBEdgeSampler(EdgeSampler):
         self._hist_pos += 1
         return self.current()
 
-    def previous(self) -> Optional[tuple[int, int]]:
+    def _retreat(self) -> Optional[tuple[int, int]]:
         if self._hist_pos > 0:
             self._hist_pos -= 1
             return self.current()
         return None
 
-    def at_start(self) -> bool:
-        return self._hist_pos == 0
+    def _set_index(self, index: int) -> None:
+        self._hist_pos = index
 
     def at_end(self) -> bool:
         return (
