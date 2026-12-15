@@ -106,3 +106,6 @@ ENV/
 
 # output folder
 _misc/
+
+# uv lock file
+uv.lock

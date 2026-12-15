@@ -31,6 +31,9 @@ class TrackingSolver(Container):
         )
         self._viewer = viewer
         self._tracked = None
+        # inputs of the last solve, needed to build a funtracks Tracks from it
+        self._segmentation = None
+        self._scale = None
 
         self._input_layer_combo = create_widget(
             annotation="napari.layers.Layer",
@@ -51,6 +54,10 @@ class TrackingSolver(Container):
         self._solve_button = PushButton(text="Solve")
         self._solve_button.clicked.connect(self._solve_graph)
 
+        self._send_to_track_edit_button = PushButton(text="Send to Track Edit")
+        self._send_to_track_edit_button.clicked.connect(self._send_to_track_edit)
+        self._send_to_track_edit_button.enabled = False
+
         self._export_solution_button = PushButton(text="Export Solution to GEFF")
         self._export_solution_button.clicked.connect(self._export_solution_geff)
         self._export_solution_button.enabled = False
@@ -69,6 +76,7 @@ class TrackingSolver(Container):
                 self._cost_combo,
                 self._allow_merges_checkbox,
                 self._solve_button,
+                self._send_to_track_edit_button,
                 self._export_solution_button,
                 self._export_candidate_button,
             ]
@@ -108,8 +116,34 @@ class TrackingSolver(Container):
             warnings.warn(f"Unsupported layer type: {type(input_layer)}")
             return
 
+        self._send_to_track_edit_button.enabled = True
         self._export_solution_button.enabled = True
         self._export_candidate_button.enabled = True
+
+    def _send_to_track_edit(self):
+        """Open the last solution in napari-track-edit for editing."""
+        if self._tracked is None:
+            return
+        try:
+            from napari_track_edit.data_views import TracksViewer
+        except ImportError:
+            warnings.warn(
+                "napari-track-edit is not installed. "
+                "Install it with: pip install 'tracktour[napari]'"
+            )
+            return
+
+        tracks = self._tracked.as_funtracks(
+            segmentation=self._segmentation, scale=self._scale
+        )
+        # dock the lineage view and editing widgets, so there is something to
+        # edit the tracks with
+        self._viewer.window.add_plugin_dock_widget(
+            "napari-track-edit", "Open editing widgets"
+        )
+        TracksViewer.get_instance(self._viewer).tracks_list.add_tracks(
+            tracks, "tracktour solution"
+        )
 
     def _solve_from_labels(
         self, seg_layer, n_neighbours, n_children, cost_choice, allow_merges
@@ -143,6 +177,8 @@ class TrackingSolver(Container):
         self._viewer.add_layer(coloured_labels)
         self._viewer.add_layer(tracks)
         self._tracked = tracked
+        self._segmentation = segmentation
+        self._scale = tuple(tracker.scale)
 
         # turn off original segmentation layer
         seg_layer.visible = False
@@ -181,6 +217,8 @@ class TrackingSolver(Container):
         }
         self._viewer.add_layer(tracks_layer)
         self._tracked = tracked
+        self._segmentation = None
+        self._scale = tuple(tracker.scale)
 
     def _export_solution_geff(self):
         if self._tracked is None:
