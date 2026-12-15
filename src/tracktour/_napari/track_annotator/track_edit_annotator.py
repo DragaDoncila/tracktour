@@ -18,8 +18,9 @@ from napari.utils.notifications import show_info
 from qtpy.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from .edit_tracker import (
+    BanditFeature,
     EditLog,
-    edge_feature_columns,
+    bandit_features,
     snapshot_solution,
 )
 from .precision_panel import PrecisionPanel
@@ -104,6 +105,10 @@ class TrackEditAnnotator(QWidget):
         """
         tracks = self._tracks_viewer.tracks
         if tracks is self._tracks and tracks is not None:
+            # e.g. the user enabled a feature. The arms of a running sampler
+            # can't change, so only look at features before one is applied.
+            if self._edge_sampler is None:
+                self._refresh_feature_table()
             return
         self._reset_session()
         self._tracks = tracks
@@ -114,11 +119,17 @@ class TrackEditAnnotator(QWidget):
             )
             self._apply_button.enabled = False
             return
+        self._refresh_feature_table()
+        self._apply_button.enabled = tracks.graph_solution.num_edges() > 0
+
+    def _refresh_feature_table(self) -> None:
+        """List the features available now, keeping the user's choices."""
+        tracks = self._tracks_viewer.tracks
+        features = bandit_features(tracks)
         n_edges = tracks.graph_solution.num_edges()
-        features = edge_feature_columns(tracks)
         self._status_label.setText(f"{n_edges} edges, {len(features)} features")
-        self._build_feature_table(features)
-        self._apply_button.enabled = n_edges > 0
+        if [f.name for f in features] != [n for n, _, _ in self._feature_rows]:
+            self._build_feature_table(features)
 
     def _reset_session(self) -> None:
         """Forget the current annotation session and unlock the settings."""
@@ -181,26 +192,33 @@ class TrackEditAnnotator(QWidget):
         self._feature_scroll.setVisible(value == "D-UCB")
         self._sampler_settings.expand(animate=False)
 
-    def _build_feature_table(self, feature_cols: list[str]) -> None:
+    def _build_feature_table(self, features: list[BanditFeature]) -> None:
         from superqt import QToggleSwitch
 
+        # keep what the user chose for the features that are still there
+        chosen = {
+            name: (use_cb.isChecked(), toggle.isChecked())
+            for name, use_cb, toggle in self._feature_rows
+        }
         while self._feature_table_layout.count():
             item = self._feature_table_layout.takeAt(0)
             if item.widget():
                 item.widget().deleteLater()
         self._feature_rows.clear()
 
-        for col in sorted(feature_cols):
+        for feature in features:
+            col = feature.name
+            use, large_is_error = chosen.get(col, (True, feature.large_is_error))
             row = QWidget()
             row_layout = QHBoxLayout()
             row_layout.setContentsMargins(0, 0, 0, 0)
 
             use_cb = QCheckBox()
-            use_cb.setChecked(True)
+            use_cb.setChecked(use)
             toggle = QToggleSwitch()
-            toggle.setChecked(False)  # off = ascending (small -> error)
+            toggle.setChecked(large_is_error)  # off = ascending (small -> error)
 
-            row_layout.addWidget(QLabel(col))
+            row_layout.addWidget(QLabel(feature.display_name))
             row_layout.addStretch()
             row_layout.addWidget(use_cb)
             row_layout.addWidget(QLabel("small→err"))
@@ -218,6 +236,7 @@ class TrackEditAnnotator(QWidget):
             toggle.setEnabled(enabled)
 
     def _make_sampler(self, nxg) -> Optional[EdgeSampler]:
+        features_in_graph = set(next(iter(nxg.edges(data=True)))[2])
         sampler_type = self._sampler_type_combo.value
         if sampler_type == "Random":
             return RandomEdgeSampler(nxg, seed=0)
@@ -227,7 +246,7 @@ class TrackEditAnnotator(QWidget):
         bandit_arms = {
             col: not toggle.isChecked()
             for col, use_cb, toggle in self._feature_rows
-            if use_cb.isChecked()
+            if use_cb.isChecked() and col in features_in_graph
         }
         if not bandit_arms:
             show_info("Select at least one feature as a bandit arm.")

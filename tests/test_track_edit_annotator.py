@@ -9,6 +9,7 @@ from funtracks.user_actions import UserDeleteEdge  # noqa: E402
 from napari_track_edit._nte_app import NTEApp  # noqa: E402
 from napari_track_edit.data_views import TracksViewer  # noqa: E402
 
+from tests.test_funtracks_io import tracked_with_seg  # noqa: E402,F401
 from tracktour._napari.track_annotator.samplers import (  # noqa: E402
     DUCBEdgeSampler,
     RandomEdgeSampler,
@@ -428,3 +429,122 @@ def test_3d_edge_gets_thick_slicing(make_napari_viewer, synthetic_tracked):
     z_distance = abs(tracks.get_position(src)[0] - tracks.get_position(tgt)[0])
     assert viewer.dims.thickness[1] == pytest.approx(2 * (z_distance + 1))
     assert viewer.dims.current_step[1] == round(tracks.get_position(src)[0])
+
+
+# ---------------------------------------------------------------------------
+# Features computed in track-edit
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def seg_annotator(make_napari_viewer, tracked_with_seg):  # noqa: F811
+    """An annotator on tracks with a segmentation, so node features can be enabled."""
+    tracked, seg = tracked_with_seg
+    tracks = tracked.as_funtracks(segmentation=seg)
+    viewer = make_napari_viewer()
+    annotator = TrackEditAnnotator(viewer)
+    TracksViewer.get_instance(viewer).tracks_list.add_tracks(tracks, "seg")
+    return annotator
+
+
+def enable(annotator, *keys):
+    """Enable node features the way the Features widget does."""
+    annotator._tracks.enable_features(list(keys))
+    annotator._tracks_viewer.tracks_updated.emit(False)
+
+
+def feature_rows(annotator):
+    return {name: toggle for name, _, toggle in annotator._feature_rows}
+
+
+def test_enabled_node_features_get_a_row(seg_annotator):
+    assert list(feature_rows(seg_annotator)) == ["distance"]
+
+    enable(seg_annotator, "circularity")
+
+    assert sorted(feature_rows(seg_annotator)) == ["circularity_change", "distance"]
+    assert "2 features" in seg_annotator._status_label.text()
+
+
+def test_features_default_to_the_direction_that_suggests_an_error(seg_annotator):
+    enable(seg_annotator, "circularity")
+
+    rows = feature_rows(seg_annotator)
+    assert rows["circularity_change"].isChecked()
+    assert rows["distance"].isChecked()
+
+
+def test_choices_survive_a_refresh_of_the_table(seg_annotator):
+    enable(seg_annotator, "circularity")
+    for name, use_cb, toggle in seg_annotator._feature_rows:
+        if name == "distance":
+            use_cb.setChecked(False)
+        else:
+            toggle.setChecked(False)
+
+    enable(seg_annotator, "ellipse_axis_radii")
+
+    chosen = {n: (u.isChecked(), t.isChecked()) for n, u, t in seg_annotator._feature_rows}
+    assert chosen["distance"][0] is False
+    assert chosen["circularity_change"] == (True, False)
+    assert chosen["ellipse_axis_radii_change"] == (True, True)
+
+
+def test_edits_do_not_rebuild_the_table(seg_annotator):
+    enable(seg_annotator, "circularity")
+    rows = list(seg_annotator._feature_rows)
+
+    seg_annotator._tracks_viewer.tracks_updated.emit(True)
+
+    assert seg_annotator._feature_rows == rows
+
+
+def test_features_enabled_during_a_session_are_not_arms(seg_annotator):
+    seg_annotator._sampler_type_combo.value = "D-UCB"
+    seg_annotator._apply_sampler()
+    rows = list(seg_annotator._feature_rows)
+
+    enable(seg_annotator, "circularity")
+
+    assert seg_annotator._feature_rows == rows
+    assert set(seg_annotator._edge_sampler._arm_sorted) == {"distance"}
+
+
+def test_ducb_uses_derived_features_as_arms(seg_annotator):
+    enable(seg_annotator, "circularity")
+    tracks = seg_annotator._tracks
+    # the other nodes measure about 3.14, so 1 -> 4 changes the most
+    tracks._set_node_attr(1, "circularity", 0.0)
+    tracks._set_node_attr(4, "circularity", 100.0)
+    seg_annotator._sampler_type_combo.value = "D-UCB"
+
+    seg_annotator._apply_sampler()
+
+    sampler = seg_annotator._edge_sampler
+    assert set(sampler._arm_sorted) == {"circularity_change", "distance"}
+    # large -> error: the edge with the biggest change comes first
+    assert sampler._arm_sorted["circularity_change"][0] == (1, 4)
+
+
+def test_features_without_a_segmentation_are_edge_features_only(annotator):
+    assert list(feature_rows(annotator)) == ["distance"]
+
+
+def test_table_shows_display_names_and_applies_ids(seg_annotator):
+    from qtpy.QtWidgets import QLabel
+
+    enable(seg_annotator, "circularity")
+
+    layout = seg_annotator._feature_table_layout
+    labels = [
+        layout.itemAt(i).widget().findChildren(QLabel)[0].text()
+        for i in range(layout.count())
+    ]
+    assert labels == ["Distance", "Circularity change"]
+    # the sampler's arms use the stable column names
+    seg_annotator._sampler_type_combo.value = "D-UCB"
+    seg_annotator._apply_sampler()
+    assert set(seg_annotator._edge_sampler._arm_sorted) == {
+        "distance",
+        "circularity_change",
+    }
