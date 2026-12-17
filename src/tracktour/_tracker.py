@@ -108,6 +108,16 @@ class Tracked(BaseModel):
         sol_graph.add_nodes_from(node_attrs.items())
         return sol_graph
 
+    def as_funtracks(self, segmentation=None, scale=None):
+        """Convert the solution to a funtracks ``Tracks`` (for napari-track-edit).
+
+        See :func:`tracktour._funtracks_io.tracked_to_funtracks`. Node ids are
+        detection index + 1; requires ``tracktour[napari]``.
+        """
+        from ._funtracks_io import tracked_to_funtracks
+
+        return tracked_to_funtracks(self, segmentation=segmentation, scale=scale)
+
     def as_candidate_nx_digraph(self, include_all_attrs: bool = False):
         """Build a networkx DiGraph from the full candidate graph.
 

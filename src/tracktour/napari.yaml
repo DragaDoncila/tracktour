@@ -12,6 +12,9 @@ contributions:
     - id: tracktour.track_annotator
       title: Annotate Solved Tracks...
       python_name: tracktour._napari.track_annotator:TrackAnnotator
+    - id: tracktour.track_edit_annotator
+      title: Annotate Tracks with Track Edit...
+      python_name: tracktour._napari.track_annotator.track_edit_annotator:TrackEditAnnotator
     - id: tracktour.annotate_gt
       title: Annotate Ground Truth...
       python_name: tracktour._napari._gt_annotator:GroundTruthAnnotator
@@ -30,6 +33,8 @@ contributions:
       display_name: Merge Explorer
     - command: tracktour.track_annotator
       display_name: Track Annotator
+    - command: tracktour.track_edit_annotator
+      display_name: Track Edit Annotator
     - command: tracktour.annotate_gt
       display_name: Annotate Ground Truth
   # readers:

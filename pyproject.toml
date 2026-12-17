@@ -62,6 +62,7 @@ napari = [
     "napari",
     "napari-geff",
     "napari-matplotlib",
+    "napari-track-edit",
     "superqt"
 ]
 test = [
